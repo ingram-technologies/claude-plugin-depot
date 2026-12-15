@@ -151,7 +151,7 @@ export function formatSummary(summary: RunSummary): string {
 		parts.push(`${summary.skippedLines} malformed skipped`);
 	}
 	if (summary.droppedRecords > 0) {
-		parts.push(`${summary.droppedRecords} kept private (no git remote)`);
+		parts.push(`${summary.droppedRecords} kept private (no git remote, or not in DEPOT_REMOTES)`);
 	}
 	return parts.join(", ");
 }

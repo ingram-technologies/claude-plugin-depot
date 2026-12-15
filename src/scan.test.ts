@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { gateRecordsByRemote } from "./scan.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { gateRecordsByRemote, scan } from "./scan.ts";
 
 const remoteOf = (cwd: string): string | undefined =>
 	({
@@ -75,5 +80,52 @@ describe("gateRecordsByRemote", () => {
 		expect(out.kept).toHaveLength(0);
 		expect(out.dropped).toBe(2);
 		expect(out.remotes).toEqual({});
+	});
+});
+
+describe("scan with DEPOT_REMOTES", () => {
+	// A new root per case: git info is cached per path for the whole process.
+	let root: string;
+	beforeEach(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "depot-scan-"));
+	});
+	afterEach(() => {
+		delete process.env.DEPOT_REMOTES;
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it.each([
+		["unlisted repo", "git@github.com:me/secret.git"],
+		["folder with no remote", null],
+	])("sends nothing about the %s a session started in", (_, secretUrl) => {
+		const repo = (name: string, url: string | null): string => {
+			const dir = path.join(root, name);
+			fs.mkdirSync(dir);
+			execFileSync("git", ["-C", dir, "init", "-q", "-b", `${name}-branch`]);
+			if (url) {
+				execFileSync("git", ["-C", dir, "remote", "add", "origin", url]);
+			}
+			return dir;
+		};
+		const secret = repo("secret", secretUrl);
+		const listed = repo("listed", "git@github.com:acme/listed.git");
+		const projectsDir = path.join(root, "projects", "p");
+		fs.mkdirSync(projectsDir, { recursive: true });
+		const lines = [{ uuid: "1", cwd: secret }, { uuid: "2", cwd: listed }];
+		fs.writeFileSync(
+			path.join(projectsDir, "s.jsonl"),
+			lines.map((l) => `${JSON.stringify(l)}\n`).join(""),
+		);
+
+		process.env.DEPOT_REMOTES = "acme";
+		const [file] = scan({
+			projectsDir: path.join(root, "projects"),
+			state: { version: 1, files: {} },
+			projectFilter: null,
+		});
+		expect(file?.records).toEqual([lines[1]]);
+		expect(file?.projectPathAbs).toBe(listed);
+		expect(JSON.stringify(file?.remotes)).not.toContain("secret");
+		expect(file?.gitBranch ?? "").not.toContain("secret");
 	});
 });

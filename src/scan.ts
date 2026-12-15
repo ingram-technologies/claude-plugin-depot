@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { allowedRemote } from "./config.ts";
 import type { FileCursor, StateFile } from "./state.ts";
 
 export type ScannedFile = {
@@ -252,7 +253,7 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 			.digest("hex");
 
 		const encodedDir = path.basename(path.dirname(filePath));
-		const projectPathAbs = pickProjectPath(records, encodedDir);
+		let projectPathAbs = pickProjectPath(records, encodedDir);
 
 		if (projectFilter && !projectPathAbs.includes(projectFilter)) {
 			continue;
@@ -267,10 +268,20 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 		const gated = gateRecordsByRemote(
 			records,
 			projectPathAbs,
-			(cwd) => gitInfo(cwd).remote,
+			(cwd) => allowedRemote(gitInfo(cwd).remote),
 		);
 		if (gated.kept.length === 0) {
 			continue;
+		}
+
+		// With DEPOT_REMOTES set, a start directory it does not list (or one with no
+		// remote) must not leak its path or branch through the records kept from a
+		// listed repo.
+		if (
+			process.env.DEPOT_REMOTES !== undefined &&
+			!allowedRemote(gitInfo(projectPathAbs).remote)
+		) {
+			projectPathAbs = Object.keys(gated.remotes)[0] ?? projectPathAbs;
 		}
 
 		const branch = pickBranch(gated.kept) ?? gitInfo(projectPathAbs).branch;

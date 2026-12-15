@@ -28,6 +28,50 @@ export type Config = {
 	flags: Flags;
 };
 
+/** `git@host:org/repo.git` and `https://user@host/org/repo` both → `host/org/repo`. */
+function remotePath(url: string): string {
+	return url
+		.trim()
+		.toLowerCase()
+		.replace(/^[a-z+]+:\/\/(?:[^/@]*@)?([^/:]*)(?::\d+)?/, "$1")
+		.replace(/^(?:[^/@]*@)?([^/:]+):/, "$1/")
+		.replace(/\/+$/, "")
+		.replace(/\.git$/, "");
+}
+
+/**
+ * `DEPOT_REMOTES`: comma-separated `org`, `org/repo` or `host/org` entries. When
+ * set, only a matching remote counts as remote-backed, so every other repo is
+ * kept on this machine exactly like a remote-less one. Unset means every remote;
+ * set but empty means none, so a typo never uploads everything. A one-part entry
+ * is an org, never a host, and a remote that is a local path never matches.
+ */
+export function allowedRemote(remote: string | null | undefined): string | undefined {
+	if (!remote) {
+		return undefined;
+	}
+	const list = process.env.DEPOT_REMOTES;
+	if (list === undefined) {
+		return remote;
+	}
+	// No host (`../acme/r`, `/srv/acme/r`, `file://…`): its folders are not an org.
+	if (!/^(?!file:)[^/:]+:/i.test(remote.trim())) {
+		return undefined;
+	}
+	const full = `${remotePath(remote)}/`;
+	const withoutHost = full.slice(full.indexOf("/") + 1);
+	const allowed = list
+		.split(",")
+		.map(remotePath)
+		.filter(Boolean)
+		.some(
+			(a) =>
+				withoutHost.startsWith(`${a}/`) ||
+				(a.includes("/") && full.startsWith(`${a}/`)),
+		);
+	return allowed ? remote : undefined;
+}
+
 const DEFAULT_DEPOT_URL = "https://depot.ingram.tech";
 const DEFAULT_WATCH_SECONDS = 60;
 const MAX_RECORDS_PER_REQUEST = 1000;
