@@ -30,6 +30,11 @@ describe("allowedRemote", () => {
 			"https://github.com/other/repo-c",
 			"https://github.com/other/repo-bc",
 			"git@github.com:team/x.git",
+			"git@acme:other/r.git",
+			"ssh://git@acme/other/r",
+			"../acme/r",
+			"/acme/r",
+			"file:///acme/r",
 		]) {
 			expect(allowedRemote(url), url).toBeUndefined();
 		}

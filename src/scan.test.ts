@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { gateRecordsByRemote, scan } from "./scan.ts";
 
@@ -84,21 +84,30 @@ describe("gateRecordsByRemote", () => {
 });
 
 describe("scan with DEPOT_REMOTES", () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "depot-scan-"));
+	// A new root per case: git info is cached per path for the whole process.
+	let root: string;
+	beforeEach(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "depot-scan-"));
+	});
 	afterEach(() => {
 		delete process.env.DEPOT_REMOTES;
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
-	it("sends nothing about the unlisted repo a session started in", () => {
-		const repo = (name: string, url: string): string => {
+	it.each([
+		["unlisted repo", "git@github.com:me/secret.git"],
+		["folder with no remote", null],
+	])("sends nothing about the %s a session started in", (_, secretUrl) => {
+		const repo = (name: string, url: string | null): string => {
 			const dir = path.join(root, name);
 			fs.mkdirSync(dir);
 			execFileSync("git", ["-C", dir, "init", "-q", "-b", `${name}-branch`]);
-			execFileSync("git", ["-C", dir, "remote", "add", "origin", url]);
+			if (url) {
+				execFileSync("git", ["-C", dir, "remote", "add", "origin", url]);
+			}
 			return dir;
 		};
-		const secret = repo("secret", "git@github.com:me/secret.git");
+		const secret = repo("secret", secretUrl);
 		const listed = repo("listed", "git@github.com:acme/listed.git");
 		const projectsDir = path.join(root, "projects", "p");
 		fs.mkdirSync(projectsDir, { recursive: true });

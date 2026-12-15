@@ -92,7 +92,8 @@ folder — even one a session wandered into mid-way — never leaves the machine
 The sync summary reports these as "kept private".
 
 With `DEPOT_REMOTES` set, a repo it does not list is treated the same way, and a
-session that started in one is filed under the first listed repo it visited. Set
+session that started in one, or in a folder with no remote, is filed under the
+first listed repo it visited. Set
 the variable where Claude Code itself starts, because the hooks read it from
 there. Listing a repo later uploads its earlier sessions too, except the parts
 of mixed sessions that were already passed over. The list covers uploads and

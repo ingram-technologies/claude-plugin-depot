@@ -274,10 +274,13 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 			continue;
 		}
 
-		// A start directory excluded by DEPOT_REMOTES must not leak its path or
-		// branch through the records kept from a listed repo.
-		const startRemote = gitInfo(projectPathAbs).remote;
-		if (startRemote && !allowedRemote(startRemote)) {
+		// With DEPOT_REMOTES set, a start directory it does not list (or one with no
+		// remote) must not leak its path or branch through the records kept from a
+		// listed repo.
+		if (
+			process.env.DEPOT_REMOTES !== undefined &&
+			!allowedRemote(gitInfo(projectPathAbs).remote)
+		) {
 			projectPathAbs = Object.keys(gated.remotes)[0] ?? projectPathAbs;
 		}
 
