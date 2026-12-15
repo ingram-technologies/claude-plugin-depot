@@ -28,20 +28,39 @@ export type Config = {
 	flags: Flags;
 };
 
+/** `git@host:org/repo.git` and `https://user@host/org/repo` both → `host/org/repo`. */
+function remotePath(url: string): string {
+	return url
+		.trim()
+		.toLowerCase()
+		.replace(/^[a-z+]+:\/\/(?:[^/@]*@)?([^/:]*)(?::\d+)?/, "$1")
+		.replace(/^(?:[^/@]*@)?([^/:]+):/, "$1/")
+		.replace(/\/+$/, "")
+		.replace(/\.git$/, "");
+}
+
 /**
- * `DEPOT_REMOTES`: comma-separated substrings; when set, only a remote URL
- * containing one of them counts as remote-backed, so every other repo is kept
- * on this machine exactly like a remote-less one. Unset means every remote.
+ * `DEPOT_REMOTES`: comma-separated `org`, `org/repo` or `host/org` entries. When
+ * set, only a matching remote counts as remote-backed, so every other repo is
+ * kept on this machine exactly like a remote-less one. Unset means every remote;
+ * set but empty means none, so a typo never uploads everything.
  */
 export function allowedRemote(remote: string | null | undefined): string | undefined {
-	const allow = (process.env.DEPOT_REMOTES ?? "")
-		.split(",")
-		.map((s) => s.trim())
-		.filter(Boolean);
 	if (!remote) {
 		return undefined;
 	}
-	return allow.length === 0 || allow.some((a) => remote.includes(a)) ? remote : undefined;
+	const list = process.env.DEPOT_REMOTES;
+	if (list === undefined) {
+		return remote;
+	}
+	const full = `${remotePath(remote)}/`;
+	const withoutHost = full.slice(full.indexOf("/") + 1);
+	const allowed = list
+		.split(",")
+		.map(remotePath)
+		.filter(Boolean)
+		.some((a) => full.startsWith(`${a}/`) || withoutHost.startsWith(`${a}/`));
+	return allowed ? remote : undefined;
 }
 
 const DEFAULT_DEPOT_URL = "https://depot.ingram.tech";

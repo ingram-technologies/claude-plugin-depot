@@ -91,6 +91,13 @@ remote. Depot only keeps memory for remote-backed repos; a private scratch
 folder — even one a session wandered into mid-way — never leaves the machine.
 The sync summary reports these as "kept private".
 
+With `DEPOT_REMOTES` set, a repo it does not list is treated the same way, and a
+session that started in one is filed under the first listed repo it visited. Set
+the variable where Claude Code itself starts, because the hooks read it from
+there. Listing a repo later uploads its earlier sessions too, except the parts
+of mixed sessions that were already passed over. The list covers uploads and
+injected context, not the questions Claude asks Depot through its MCP tools.
+
 **Never sent:** any tokens or secrets. The uploader does **not** read
 `~/.claude/.credentials.json` or any OAuth/API tokens. Only non-secret account
 fields (account UUID, email, user id) are read from `~/.claude.json`.
@@ -114,7 +121,7 @@ nothing.
 | `DEPOT_URL`          | no       | `https://depot.ingram.tech`  | Depot server base URL.                               |
 | `DEPOT_ACCOUNT_ID`   | no       | from `~/.claude.json`        | Override the account identifier.                     |
 | `DEPOT_PROJECTS_DIR` | no       | `~/.claude/projects`         | Where transcript JSONL files live.                   |
-| `DEPOT_REMOTES`      | no       | every remote                 | Comma-separated substrings of `origin` URLs to upload; other repos stay local. |
+| `DEPOT_REMOTES`      | no       | every remote                 | Comma-separated `org`, `org/repo` or `host/org` to upload; other repos stay local. Set but empty uploads nothing. |
 | `DEPOT_WATCH_SECONDS`| no       | `60`                         | Poll interval for `--watch`.                         |
 | `XDG_STATE_HOME`     | no       | `~/.claude`                  | If set, state lives in `$XDG_STATE_HOME/depot`.      |
 

@@ -253,7 +253,7 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 			.digest("hex");
 
 		const encodedDir = path.basename(path.dirname(filePath));
-		const projectPathAbs = pickProjectPath(records, encodedDir);
+		let projectPathAbs = pickProjectPath(records, encodedDir);
 
 		if (projectFilter && !projectPathAbs.includes(projectFilter)) {
 			continue;
@@ -272,6 +272,13 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 		);
 		if (gated.kept.length === 0) {
 			continue;
+		}
+
+		// A start directory excluded by DEPOT_REMOTES must not leak its path or
+		// branch through the records kept from a listed repo.
+		const startRemote = gitInfo(projectPathAbs).remote;
+		if (startRemote && !allowedRemote(startRemote)) {
+			projectPathAbs = Object.keys(gated.remotes)[0] ?? projectPathAbs;
 		}
 
 		const branch = pickBranch(gated.kept) ?? gitInfo(projectPathAbs).branch;
