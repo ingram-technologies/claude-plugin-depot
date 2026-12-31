@@ -38,6 +38,17 @@ fi
 # Detach: run in the background, fully disconnected from the session. The hook
 # returns immediately so Claude Code is never blocked.
 {
+	# One uploader at a time: each scans every transcript and can hold a GB of memory. One more waits its
+	# turn, so records written after the running one's scan still go; any further pass is covered by the
+	# waiting one. Only flock's 1 means "taken": no flock (macOS) or a failing one uploads as before.
+	if command -v flock >/dev/null 2>&1; then
+		if exec 8>"${LOG_DIR}/sync-next.lock"; then
+			flock -n 8
+			[ $? -eq 1 ] && exit 0
+		fi
+		exec 9>"${LOG_DIR}/sync.lock" && flock 9
+		exec 8>&-
+	fi
 	echo "--- $(date -u +%FT%TZ) depot-upload --once" >>"${LOG_FILE}" 2>/dev/null
 	"${RUNTIME}" "${CLI}" --once >>"${LOG_FILE}" 2>&1
 } </dev/null >/dev/null 2>&1 &
