@@ -49,6 +49,13 @@ fi
 		exec 9>"${LOG_DIR}/sync.lock" && flock 9
 		exec 8>&-
 	fi
+	# The upload can wait: with little memory free, leave it to a later session's end. No reading of free
+	# memory (macOS) uploads as before.
+	free_mb="$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)"
+	if [ -n "${free_mb}" ] && [ "${free_mb}" -lt "${DEPOT_MIN_FREE_MB:-2048}" ]; then
+		echo "--- $(date -u +%FT%TZ) skipped: ${free_mb} MB free, under DEPOT_MIN_FREE_MB" >>"${LOG_FILE}" 2>/dev/null
+		exit 0
+	fi
 	echo "--- $(date -u +%FT%TZ) depot-upload --once" >>"${LOG_FILE}" 2>/dev/null
 	"${RUNTIME}" "${CLI}" --once >>"${LOG_FILE}" 2>&1
 } </dev/null >/dev/null 2>&1 &

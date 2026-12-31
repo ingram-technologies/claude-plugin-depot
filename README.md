@@ -123,6 +123,7 @@ nothing.
 | `DEPOT_ACCOUNT_ID`   | no       | from `~/.claude.json`        | Override the account identifier.                     |
 | `DEPOT_PROJECTS_DIR` | no       | `~/.claude/projects`         | Where transcript JSONL files live.                   |
 | `DEPOT_REMOTES`      | no       | every remote                 | Comma-separated `org`, `org/repo` or `host/org` to upload; other repos stay local. Set but empty uploads nothing. |
+| `DEPOT_MIN_FREE_MB`  | no       | `2048`                       | The upload after a session is skipped while less memory than this is free (Linux). `0` never skips. |
 | `DEPOT_WATCH_SECONDS`| no       | `60`                         | Poll interval for `--watch`.                         |
 | `XDG_STATE_HOME`     | no       | `~/.claude`                  | If set, state lives in `$XDG_STATE_HOME/depot`.      |
 
@@ -215,7 +216,9 @@ Then, when a session ends, the `SessionEnd` hook runs `depot-upload --once` **in
 the background** — it never blocks you, and every failure is silent (logged to
 `~/.claude/depot/sync.log`). Where `flock` exists (Linux), only one background
 upload runs at a time and one more waits its turn; further ones are skipped,
-because the waiting one sends their records too.
+because the waiting one sends their records too. On Linux the upload is also
+skipped while memory is short (`DEPOT_MIN_FREE_MB`); the log says so, and the next
+session to end sends those records.
 Run `/depot:depot-sync` any time to sync on demand
 and see the summary.
 
@@ -224,13 +227,15 @@ and see the summary.
 State lives in `~/.claude/depot/` (or `$XDG_STATE_HOME/depot`):
 
 - `state.json` — per absolute file path → `{ bytesUploaded, linesUploaded,
-  sha256OfLastUpload, lastRunAt }`. On each run the uploader reads each
-  transcript, takes everything past `bytesUploaded`, `JSON.parse`s the new lines
-  (malformed lines are skipped, the rest still upload), and batches them per
-  file. **The cursor for a file advances only after that file's upload returns
-  2xx**, so an interrupted run just re-sends the same lines next time and the
+  sha256OfLastUpload, lastRunAt }`. On each run the uploader opens only
+  the transcripts that grew past `bytesUploaded`, reads the new part about 16 MB
+  at a time, `JSON.parse`s its lines (malformed lines are skipped, the rest still
+  upload), and uploads each piece before reading the next. **The cursor for a file
+  advances only after a piece's upload returns 2xx**, so an interrupted run just re-sends the same lines next time and the
   server dedups them by record uuid. A trailing partial line (a session still
   appending) is left un-cursored until it's complete.
+  Transcripts with nothing to upload (every record private) are listed under
+  `private` and not read again until they grow or one of their repos is allowed.
 - `machine.json` — the random per-install UUID behind the machine fingerprint.
 - `sync.log` — rotating log from the auto-sync hook.
 - `context/` — the push channel's cache: per-project hot-file lists (refreshed

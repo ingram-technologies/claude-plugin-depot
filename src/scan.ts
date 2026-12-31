@@ -1,6 +1,6 @@
 /**
- * Scan `~/.claude/projects/**\/*.jsonl`, slice each file at its cursor, parse the
- * new lines, and assemble per-file upload batches. Git metadata is resolved best
+ * Scan `~/.claude/projects/**\/*.jsonl`, read each file from its cursor, parse the
+ * new lines, and yield upload batches one at a time. Git metadata is resolved best
  * effort and never fatal.
  *
  * A session is not one place: records carry their own `cwd`, and a session
@@ -136,7 +136,15 @@ export function gateRecordsByRemote(
 	records: unknown[],
 	defaultCwd: string,
 	remoteOf: (cwd: string) => string | undefined,
-): { kept: unknown[]; remotes: Record<string, string>; dropped: number } {
+): {
+	kept: unknown[];
+	remotes: Record<string, string>;
+	dropped: number;
+	/** Every directory the records sat in. */
+	cwds: string[];
+	/** Where a following record without its own cwd would sit. */
+	endCwd: string;
+} {
 	const remotes: Record<string, string> = {};
 	const known = new Map<string, string | undefined>();
 	const kept: unknown[] = [];
@@ -161,7 +169,13 @@ export function gateRecordsByRemote(
 			dropped += 1;
 		}
 	}
-	return { kept, remotes, dropped };
+	return {
+		kept,
+		remotes,
+		dropped,
+		cwds: [...known.keys()],
+		endCwd: lastCwd ?? defaultCwd,
+	};
 }
 
 function pickBranch(records: unknown[]): string | undefined {
@@ -182,56 +196,113 @@ export type ScanOptions = {
 	projectsDir: string;
 	state: StateFile;
 	projectFilter: string | null;
+	/** Files to stop reading, checked before each piece. */
+	stop?: ReadonlySet<string>;
+	/** Bytes read at a time; tests shrink it. */
+	windowBytes?: number;
 };
 
-/**
- * Produce one ScannedFile per transcript that has NEW content past its cursor.
- * Files with no new lines (or only malformed new lines) are omitted.
- */
-export function scan(opts: ScanOptions): ScannedFile[] {
-	const { projectsDir, state, projectFilter } = opts;
-	const results: ScannedFile[] = [];
+/** Transcripts reach hundreds of MB and there are thousands: never hold more than about this much of one. */
+const WINDOW_BYTES = 16_000_000;
 
-	for (const filePath of listTranscripts(projectsDir)) {
-		let buf: Buffer;
+/** Fill `buf` from `position`; returns the bytes read (short only at end of file). */
+function readAt(fd: number, buf: Buffer, position: number): number {
+	let filled = 0;
+	while (filled < buf.length) {
+		const n = fs.readSync(fd, buf, filled, buf.length - filled, position + filled);
+		if (n === 0) {
+			break;
+		}
+		filled += n;
+	}
+	return filled;
+}
+
+/**
+ * Yield the NEW content past each transcript's cursor, one piece of whole lines
+ * at a time, so a caller that uploads as it goes holds one piece in memory. A
+ * large file yields several ScannedFiles, in order; each is what an upload pass
+ * run at that moment would have sent, so the cursor may stop after any of them.
+ * Files with no new lines (or only malformed new lines) are omitted. A file with
+ * nothing to send is noted in `state.private`, for the caller to save.
+ */
+export function* scan(opts: ScanOptions): Generator<ScannedFile> {
+	for (const filePath of listTranscripts(opts.projectsDir)) {
+		let fd: number;
 		try {
-			buf = fs.readFileSync(filePath);
+			// Sizes first: nearly every file has nothing new, and is never opened.
+			const size = fs.statSync(filePath).size;
+			if (size <= (opts.state.files[filePath]?.bytesUploaded ?? 0)) {
+				continue;
+			}
+			const known = opts.state.private?.[filePath];
+			if (
+				known?.bytes === size &&
+				!known.cwds.some((cwd) => allowedRemote(gitInfo(cwd).remote))
+			) {
+				continue;
+			}
+			fd = fs.openSync(filePath, "r");
 		} catch {
 			continue;
 		}
+		try {
+			yield* scanFile(filePath, fd, opts);
+		} finally {
+			fs.closeSync(fd);
+		}
+	}
+}
 
-		const cursor: FileCursor | undefined = state.files[filePath];
-		const startByte = cursor ? Math.min(cursor.bytesUploaded, buf.length) : 0;
+function* scanFile(
+	filePath: string,
+	fd: number,
+	opts: ScanOptions,
+): Generator<ScannedFile> {
+	const { state, projectFilter, stop, windowBytes = WINDOW_BYTES } = opts;
+	const cursor: FileCursor | undefined = state.files[filePath];
+	const encodedDir = path.basename(path.dirname(filePath));
 
-		// Truncation / rotation guard: if the file shrank below the cursor, the
-		// underlying file changed identity — restart from 0.
-		const safeStart = buf.length < startByte ? 0 : startByte;
-		if (safeStart >= buf.length) {
-			continue; // nothing new
+	let offset = cursor?.bytesUploaded ?? 0;
+	let lines = cursor?.linesUploaded ?? 0;
+	// Carried from piece to piece: where the session started, and the directory
+	// the last record sat in, which a next record without a cwd inherits.
+	let startPath: string | undefined;
+	let lastCwd: string | undefined;
+	// Counted in pieces that yielded nothing, reported with the next that does.
+	let skippedLines = 0;
+	let droppedRecords = 0;
+	const cwds = new Set<string>();
+	let yielded = false;
+
+	const size = fs.fstatSync(fd).size;
+	let want = windowBytes;
+	while (offset < size && !stop?.has(filePath)) {
+		const buf = Buffer.allocUnsafe(Math.min(want, size - offset));
+		let read: number;
+		try {
+			read = readAt(fd, buf, offset);
+		} catch {
+			return;
 		}
 
-		const slice = buf.subarray(safeStart);
-		const text = slice.toString("utf8");
-		const rawLines = text.split("\n");
+		// Only whole lines: bytes after the last newline are a line cut by the
+		// piece's end, or one still being appended, and stay un-cursored.
+		const consumedBytes = buf.subarray(0, read).lastIndexOf(10) + 1;
+		if (consumedBytes === 0) {
+			if (read < want) {
+				break; // end of file: the last line is not complete yet
+			}
+			want *= 2; // one line longer than the piece
+			continue;
+		}
+		want = windowBytes;
+		const slice = buf.subarray(0, consumedBytes);
+		offset += consumedBytes;
 
-		// The cursor always lands on a newline boundary, so the slice begins on a
-		// fresh line. A trailing element after the final `\n` is a partial line
-		// still being appended — drop it so its bytes stay un-cursored until the
-		// line is complete. `split("\n")` always yields that trailing element
-		// (empty if `text` ends in `\n`), so the last element is dropped either way.
-		const completeLines = rawLines.slice(0, -1);
-
-		// Bytes consumed = up to and including the last complete line's newline.
-		// sha256 covers exactly these bytes (the bytes whose records we send).
-		let consumedBytes = 0;
 		const records: unknown[] = [];
-		let skippedLines = 0;
-		let lineCount = 0;
-
-		for (const line of completeLines) {
-			// +1 for the newline that terminated this line.
-			consumedBytes += Buffer.byteLength(line, "utf8") + 1;
-			lineCount++;
+		for (const line of slice.toString("utf8").split("\n").slice(0, -1)) {
+			lines++;
 			const trimmed = line.trim();
 			if (trimmed.length === 0) {
 				continue;
@@ -244,19 +315,14 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 		}
 
 		if (records.length === 0) {
-			continue; // no parseable new records (or only a partial trailing line)
+			continue; // no parseable new records
 		}
 
-		const sha256 = crypto
-			.createHash("sha256")
-			.update(slice.subarray(0, consumedBytes))
-			.digest("hex");
-
-		const encodedDir = path.basename(path.dirname(filePath));
-		let projectPathAbs = pickProjectPath(records, encodedDir);
+		startPath ??= pickProjectPath(records, encodedDir);
+		let projectPathAbs = startPath;
 
 		if (projectFilter && !projectPathAbs.includes(projectFilter)) {
-			continue;
+			return;
 		}
 
 		// Privacy gate: Depot only keeps memory for git-remote-backed directories.
@@ -264,12 +330,17 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 		// records that sat in one must never leave this machine — dropped here,
 		// per record, so a session that wandered into one still uploads the rest.
 		// (The server enforces the same rule, but stopping here means the bytes
-		// are never even sent.) A file with nothing left is skipped entirely.
+		// are never even sent.) A piece with nothing left is skipped entirely.
 		const gated = gateRecordsByRemote(
 			records,
-			projectPathAbs,
+			lastCwd ?? projectPathAbs,
 			(cwd) => allowedRemote(gitInfo(cwd).remote),
 		);
+		lastCwd = gated.endCwd;
+		for (const cwd of gated.cwds) {
+			cwds.add(cwd);
+		}
+		droppedRecords += gated.dropped;
 		if (gated.kept.length === 0) {
 			continue;
 		}
@@ -286,20 +357,26 @@ export function scan(opts: ScanOptions): ScannedFile[] {
 
 		const branch = pickBranch(gated.kept) ?? gitInfo(projectPathAbs).branch;
 
-		results.push({
+		yielded = true;
+		yield {
 			filePath,
 			providerSessionId: path.basename(filePath, ".jsonl"),
 			projectPathAbs,
 			remotes: gated.remotes,
 			gitBranch: branch,
-			sha256,
+			sha256: crypto.createHash("sha256").update(slice).digest("hex"),
 			records: gated.kept,
-			droppedRecords: gated.dropped,
-			newBytesUploaded: safeStart + consumedBytes,
-			newLinesUploaded: (cursor?.linesUploaded ?? 0) + lineCount,
+			droppedRecords,
+			newBytesUploaded: offset,
+			newLinesUploaded: lines,
 			skippedLines,
-		});
+		};
+		skippedLines = 0;
+		droppedRecords = 0;
 	}
 
-	return results;
+	if (!yielded) {
+		state.private ??= {};
+		state.private[filePath] = { bytes: size, cwds: [...cwds] };
+	}
 }

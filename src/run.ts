@@ -1,6 +1,6 @@
 /**
- * One upload pass: scan → upload each file → advance its cursor on success.
- * The cursor for a file advances ONLY after that file's upload fully succeeds,
+ * One upload pass: scan a piece of a file → upload it → advance the file's
+ * cursor. The cursor advances ONLY after that piece's upload fully succeeds,
  * so the pass is idempotent and safe to interrupt.
  */
 
@@ -32,14 +32,8 @@ export async function runOnce(
 	const account = resolveAccount(config.accountIdOverride);
 	const state: StateFile = loadState(config.stateDir);
 
-	const files = scan({
-		projectsDir: config.projectsDir,
-		state,
-		projectFilter: config.flags.project,
-	});
-
 	const summary: RunSummary = {
-		scannedFiles: files.length,
+		scannedFiles: 0,
 		uploadedFiles: 0,
 		failedFiles: 0,
 		recordsSent: 0,
@@ -54,34 +48,16 @@ export async function runOnce(
 	if (config.flags.verbose) {
 		log(`account: ${account.vendorAccountId} (source: ${account.source})`);
 		log(`machine: ${machine.fingerprint.slice(0, 12)}… (${machine.os})`);
-		log(`scanned ${files.length} file(s) with new records`);
 	}
 
-	for (const file of files) {
-		summary.skippedLines += file.skippedLines;
-		summary.droppedRecords += file.droppedRecords;
-	}
-
-	if (config.flags.dryRun) {
-		for (const file of files) {
-			summary.recordsSent += file.records.length;
-			log(
-				`[dry-run] ${file.providerSessionId}: ${file.records.length} new record(s)` +
-					`${file.skippedLines > 0 ? `, ${file.skippedLines} malformed` : ""}` +
-					` — ${file.projectPathAbs}`,
-			);
-		}
-		return summary;
-	}
-
-	if (!config.token) {
+	if (!config.flags.dryRun && !config.token) {
 		summary.errors.push("DEPOT_TOKEN is not set");
 		return summary;
 	}
 
 	const uploaderOpts: UploaderOptions = {
 		depotUrl: config.depotUrl,
-		token: config.token,
+		token: config.token ?? "",
 		machine,
 		account,
 		maxRecordsPerRequest: config.maxRecordsPerRequest,
@@ -89,12 +65,37 @@ export async function runOnce(
 		log,
 	};
 
-	for (const file of files) {
+	const seen = new Set<string>();
+	// A refused piece stops its file: a later piece would move the cursor past it.
+	const failed = new Set<string>();
+
+	for (const file of scan({
+		projectsDir: config.projectsDir,
+		state,
+		projectFilter: config.flags.project,
+		stop: failed,
+	})) {
+		seen.add(file.filePath);
+		summary.scannedFiles = seen.size;
+		summary.skippedLines += file.skippedLines;
+		summary.droppedRecords += file.droppedRecords;
+
+		if (config.flags.dryRun) {
+			summary.recordsSent += file.records.length;
+			log(
+				`[dry-run] ${file.providerSessionId}: ${file.records.length} new record(s)` +
+					`${file.skippedLines > 0 ? `, ${file.skippedLines} malformed` : ""}` +
+					` — ${file.projectPathAbs}`,
+			);
+			continue;
+		}
+
 		const result = await uploadFile(file, uploaderOpts);
 		summary.recordsSent += result.recordsSent;
 
 		if (!result.ok) {
-			summary.failedFiles += 1;
+			failed.add(file.filePath);
+			summary.failedFiles = failed.size;
 			summary.errors.push(
 				`${file.providerSessionId}: ${result.error ?? "failed"}`,
 			);
@@ -104,11 +105,10 @@ export async function runOnce(
 			continue; // cursor NOT advanced — retried next run
 		}
 
-		summary.uploadedFiles += 1;
 		summary.inserted += result.inserted;
 		summary.deduped += result.deduped;
 
-		// Advance + persist this file's cursor immediately on success, so an
+		// Advance + persist the cursor immediately on success, so an
 		// interrupt later in the pass never loses already-committed progress.
 		state.files[file.filePath] = {
 			bytesUploaded: file.newBytesUploaded,
@@ -126,6 +126,10 @@ export async function runOnce(
 		}
 	}
 
+	if (!config.flags.dryRun) {
+		summary.uploadedFiles = seen.size - failed.size;
+		saveState(config.stateDir, state); // the private files the scan noted
+	}
 	return summary;
 }
 

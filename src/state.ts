@@ -20,9 +20,18 @@ export type FileCursor = {
 	lastRunAt: string;
 };
 
+/** A transcript whose unsent part is all private, so it need not be read again. */
+export type PrivateFile = {
+	/** File size when read; a grown file is read again. */
+	bytes: number;
+	/** Every directory its records sat in; one gaining an allowed remote has it read again. */
+	cwds: string[];
+};
+
 export type StateFile = {
 	version: 1;
 	files: Record<string, FileCursor>;
+	private?: Record<string, PrivateFile>;
 };
 
 const EMPTY_STATE: StateFile = { version: 1, files: {} };
@@ -37,6 +46,18 @@ function isCursor(value: unknown): value is FileCursor {
 		typeof v.linesUploaded === "number" &&
 		typeof v.sha256OfLastUpload === "string" &&
 		typeof v.lastRunAt === "string"
+	);
+}
+
+function isPrivateFile(value: unknown): value is PrivateFile {
+	if (typeof value !== "object" || value === null) {
+		return false;
+	}
+	const v = value as Record<string, unknown>;
+	return (
+		typeof v.bytes === "number" &&
+		Array.isArray(v.cwds) &&
+		v.cwds.every((c) => typeof c === "string")
 	);
 }
 
@@ -68,7 +89,13 @@ export function loadState(stateDir: string): StateFile {
 			files[key] = value;
 		}
 	}
-	return { version: 1, files };
+	const privateFiles: Record<string, PrivateFile> = {};
+	for (const [key, value] of Object.entries(obj.private ?? {})) {
+		if (isPrivateFile(value)) {
+			privateFiles[key] = value;
+		}
+	}
+	return { version: 1, files, private: privateFiles };
 }
 
 /** Atomic write: write to a temp file then rename, so a crash never truncates. */
