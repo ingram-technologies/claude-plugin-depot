@@ -214,7 +214,8 @@ After install, run `/depot:depot-login` once to connect (see *Getting connected*
 Then, when a session ends, the `SessionEnd` hook runs `depot-upload --once` **in
 the background** — it never blocks you, and every failure is silent (logged to
 `~/.claude/depot/sync.log`). Where `flock` exists (Linux), only one background
-upload runs at a time; what a skipped one would have sent goes with the next.
+upload runs at a time and one more waits its turn; further ones are skipped,
+because the waiting one sends their records too.
 Run `/depot:depot-sync` any time to sync on demand
 and see the summary.
 

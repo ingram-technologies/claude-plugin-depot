@@ -54,6 +54,8 @@ export type UploaderOptions = {
 };
 
 const MAX_ATTEMPTS = 4;
+/** One request may take this long; a stalled one would hold back every later background upload. */
+const REQUEST_TIMEOUT_MS = 300_000;
 
 /** Serialized records packed into one request (headroom under Vercel's ~4.5 MB). */
 const REQUEST_BUDGET_BYTES = 3_500_000;
@@ -212,6 +214,7 @@ async function postWithRetry(
 					authorization: `Bearer ${token}`,
 				},
 				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 			});
 
 			const text = await res.text();
